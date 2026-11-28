@@ -65,7 +65,7 @@ static std::string SelectFolderDialogThreadSafe() {
                     int sizeNeeded = WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, nullptr, 0, nullptr, nullptr );
                     if( sizeNeeded > 0 ) {
                         result.resize( sizeNeeded - 1 );
-                        WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, &result, sizeNeeded, nullptr, nullptr );
+                       WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, result.data(), sizeNeeded, nullptr, nullptr );
                     }
                     CoTaskMemFree( pszPath );
                 }
