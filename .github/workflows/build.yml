@@ -10,22 +10,29 @@ jobs:
     runs-on: windows-latest
 
     steps:
-    - name: Baixar o codigo do repositorio
-      uses: actions/checkout@v4
+      - name: Baixar o codigo do repositorio
+        uses: actions/checkout@v4
 
-    - name: Baixar o SDK oficial do Resolume FFGL
-      run: |
-        git clone https://github.com ffgl_sdk
+      - name: Configurar o compilador MSVC 64-bit
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
-    - name: Configurar o compilador MSVC na Nuvem
-      uses: microsoft/setup-msbuild@v2
+      - name: Compilar a DLL em 64-bit (Release)
+        run: |
+          cl.exe /O2 /EHsc /std:c++17 /D_USRDLL /D_WINDLL /DWIN32 /DNDEBUG ^
+          /I"source/lib/ffgl" ^
+          /I"source/lib/ffglex" ^
+          /I"source/lib/glad" ^
+          source/plugins/AddSubtract/*.cpp ^
+          source/lib/ffgl/*.cpp ^
+          source/lib/ffglex/*.cpp ^
+          source/lib/glad/*.c ^
+          opengl32.lib user32.lib gdi32.lib ^
+          /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
 
-    - name: Compilar a DLL em 64-bit (Release)
-      run: |
-        cl.exe /O2 /D_USRDLL /D_WINDLL ./source/plugins/AddSubstract/*.cpp /I"./ffgl_sdk/source/lib/ffgl/" /I"./ffgl_sdk/source/lib/FFGLSDK/" /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
-
-    - name: Disponibilizar o download da sua .DLL pronta
-      uses: actions/upload-artifact@v4
-      with:
-        name: Plugin-Resolume-DLL
-        path: FFGLSlideshow.dll
+      - name: Disponibilizar o download da sua .DLL pronta
+        uses: actions/upload-artifact@v4
+        with:
+          name: Plugin-Resolume-DLL
+          path: FFGLSlideshow.dll
