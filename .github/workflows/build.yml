@@ -22,7 +22,7 @@ jobs:
 
     - name: Compilar a DLL em 64-bit (Release)
       run: |
-        cl.exe /O2 /D_USRDLL /D_WINDLL ./source/plugins/AddSubstract/*.cpp /I"./ffgl_sdk/source/lib/FFGLSDK/" /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
+        cl.exe /O2 /D_USRDLL /D_WINDLL ./source/plugins/AddSubstract/*.cpp /I"./ffgl_sdk/source/lib/ffgl/" /I"./ffgl_sdk/source/lib/FFGLSDK/" /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
 
     - name: Disponibilizar o download da sua .DLL pronta
       uses: actions/upload-artifact@v4
