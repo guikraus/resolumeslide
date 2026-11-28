@@ -19,18 +19,24 @@ jobs:
           arch: x64
 
       - name: Compilar a DLL em 64-bit (Release)
-        shell: cmd
-        run: >
-          cl.exe /O2 /EHsc /std:c++17 /D_USRDLL /D_WINDLL /DWIN32 /DNDEBUG /DGLEW_STATIC
-          /I"source/lib/ffgl"
-          /I"source/lib/ffglex"
-          /I"source/lib/glew/include"
-          /I"source/lib"
-          source/plugins/AddSubtract/*.cpp
-          source/lib/ffgl/*.cpp
-          source/lib/ffglex/*.cpp
-          source/lib/glew/src/glew.c
-          opengl32.lib user32.lib gdi32.lib
+        shell: pwsh
+        run: |
+          $glewHeader = Get-ChildItem -Recurse -Filter "glew.h" | Select-Object -First 1
+          $glewSource = Get-ChildItem -Recurse -Filter "glew.c" | Select-Object -First 1
+          $glInclude = Split-Path (Split-Path $glewHeader.FullName -Parent) -Parent
+
+          Write-Host "Include OpenGL encontrado em: $glInclude"
+          Write-Host "Fonte OpenGL encontrado em: $($glewSource.FullName)"
+
+          cl.exe /O2 /EHsc /std:c++17 /D_USRDLL /D_WINDLL /DWIN32 /DNDEBUG /DGLEW_STATIC `
+          /I"source/lib/ffgl" `
+          /I"source/lib/ffglex" `
+          /I"$glInclude" `
+          source/plugins/AddSubtract/*.cpp `
+          source/lib/ffgl/*.cpp `
+          source/lib/ffglex/*.cpp `
+          "$($glewSource.FullName)" `
+          opengl32.lib user32.lib gdi32.lib `
           /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
 
       - name: Disponibilizar o download da sua .DLL pronta
