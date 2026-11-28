@@ -21,14 +21,15 @@ jobs:
       - name: Compilar a DLL em 64-bit (Release)
         shell: cmd
         run: >
-          cl.exe /O2 /EHsc /std:c++17 /D_USRDLL /D_WINDLL /DWIN32 /DNDEBUG
+          cl.exe /O2 /EHsc /std:c++17 /D_USRDLL /D_WINDLL /DWIN32 /DNDEBUG /DGLEW_STATIC
           /I"source/lib/ffgl"
           /I"source/lib/ffglex"
-          /I"source/lib/glad"
+          /I"source/lib/glew/include"
+          /I"source/lib"
           source/plugins/AddSubtract/*.cpp
           source/lib/ffgl/*.cpp
           source/lib/ffglex/*.cpp
-          source/lib/glad/*.c
+          source/lib/glew/src/glew.c
           opengl32.lib user32.lib gdi32.lib
           /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
 
