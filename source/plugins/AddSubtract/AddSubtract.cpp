@@ -89,7 +89,6 @@ static bool LoadImageWIC( const std::wstring& filePath, std::vector<unsigned cha
     converter->Release(); frame->Release(); decoder->Release(); factory->Release();
     return SUCCEEDED( hr );
 }
-
 class FFGLSlideshow : public CFFGLPlugin {
 private:
     std::vector<GLuint> textureIDs;
@@ -226,3 +225,14 @@ public:
             default: return 0.0f;
         }
     }
+};
+
+static CFFGLPluginInfo PluginInfo(
+    PluginFactory<FFGLSlideshow>,
+    "SLID",
+    "Manual Slideshow",
+    2, 1, 1, 000,
+    FF_SOURCE,
+    "Manual Image Slideshow Generator",
+    "Custom FFGL Plugin"
+);
