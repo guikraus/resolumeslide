@@ -13,6 +13,9 @@
 #include <vector>
 #include <filesystem>
 #include <algorithm>
+#include <thread>
+#include <atomic>
+#include <mutex>
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -43,8 +46,9 @@ out vec4 fragColor;
 void main() { fragColor = texture( inputTexture, vec2( uv.x, 1.0 - uv.y ) ); }
 )";
 
-static std::string SelectFolderDialog() {
+static std::string SelectFolderDialogThreadSafe() {
     std::string result;
+    HRESULT hrInit = CoInitializeEx( nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE );
     IFileOpenDialog* pfd = nullptr;
     if( SUCCEEDED( CoCreateInstance( CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &pfd ) ) ) ) {
         DWORD dwOptions = 0;
@@ -67,6 +71,7 @@ static std::string SelectFolderDialog() {
         }
         pfd->Release();
     }
+    if( SUCCEEDED( hrInit ) ) CoUninitialize();
     return result;
 }
 
@@ -95,7 +100,9 @@ private:
     int previewIndex = 0;
     int liveIndex = 0;
     std::string folderPath = "C:/ResolumeSlideshow";
-    bool needsReload = true;
+    std::mutex pathMutex;
+    std::atomic<bool> needsReload{ true };
+    std::atomic<bool> dialogOpen{ false };
     float paramBrowse = 0.0f, paramNext = 0.0f, paramPrev = 0.0f, paramTake = 0.0f, paramReload = 0.0f;
     ffglex::FFGLShader shader;
     ffglex::FFGLScreenQuad quad;
@@ -105,18 +112,26 @@ private:
         textureIDs.clear();
         previewIndex = 0;
         liveIndex = 0;
-        std::string cleanPath = folderPath;
+
+        std::string cleanPath;
+        {
+            std::lock_guard<std::mutex> lock( pathMutex );
+            cleanPath = folderPath;
+        }
         cleanPath.erase( std::remove( cleanPath.begin(), cleanPath.end(), '\"' ), cleanPath.end() );
         if( cleanPath.empty() ) return;
+
         std::error_code ec;
         fs::path p( cleanPath );
         if( !fs::exists( p, ec ) || !fs::is_directory( p, ec ) ) return;
-        CoInitializeEx( nullptr, COINIT_APARTMENTTHREADED );
+
+        CoInitializeEx( nullptr, COINIT_MULTITHREADED );
         std::vector<fs::path> files;
         for( const auto& entry : fs::directory_iterator( p, ec ) ) {
             if( entry.is_regular_file( ec ) ) files.push_back( entry.path() );
         }
         std::sort( files.begin(), files.end() );
+
         for( const auto& filePath : files ) {
             std::string ext = filePath.extension().string();
             std::transform( ext.begin(), ext.end(), ext.begin(), ::tolower );
@@ -170,16 +185,24 @@ public:
     FFResult ProcessOpenGL( ProcessOpenGLStruct* pGL ) override {
         if( paramBrowse > 0.5f ) {
             paramBrowse = 0.0f;
-            CoInitializeEx( nullptr, COINIT_APARTMENTTHREADED );
-            std::string chosen = SelectFolderDialog();
-            if( !chosen.empty() ) { folderPath = chosen; needsReload = true; }
+            if( !dialogOpen.exchange( true ) ) {
+                std::thread( [this]() {
+                    std::string chosen = SelectFolderDialogThreadSafe();
+                    if( !chosen.empty() ) {
+                        std::lock_guard<std::mutex> lock( pathMutex );
+                        folderPath = chosen;
+                        needsReload = true;
+                    }
+                    dialogOpen = false;
+                } ).detach();
+            }
         }
-        if( needsReload || paramReload > 0.5f ) {
-            LoadImagesFromFolder();
-            needsReload = false;
+        if( needsReload.exchange( false ) || paramReload > 0.5f ) {
             paramReload = 0.0f;
+            LoadImagesFromFolder();
         }
         if( textureIDs.empty() ) return FF_SUCCESS;
+
         int numPhotos = static_cast<int>( textureIDs.size() );
         if( paramNext > 0.5f ) { previewIndex = ( previewIndex + 1 ) % numPhotos; paramNext = 0.0f; }
         if( paramPrev > 0.5f ) { previewIndex = ( previewIndex - 1 + numPhotos ) % numPhotos; paramPrev = 0.0f; }
@@ -196,12 +219,21 @@ public:
     }
 
     FFResult SetTextParameter( unsigned int dwIndex, const char* value ) override {
-        if( dwIndex == PARAM_FOLDER && value != nullptr ) { folderPath = value; needsReload = true; return FF_SUCCESS; }
+        if( dwIndex == PARAM_FOLDER && value != nullptr ) {
+            std::lock_guard<std::mutex> lock( pathMutex );
+            folderPath = value;
+            needsReload = true;
+            return FF_SUCCESS;
+        }
         return FF_FAIL;
     }
 
     char* GetTextParameter( unsigned int dwIndex ) override {
-        return ( dwIndex == PARAM_FOLDER ) ? const_cast<char*>( folderPath.c_str() ) : nullptr;
+        if( dwIndex == PARAM_FOLDER ) {
+            std::lock_guard<std::mutex> lock( pathMutex );
+            return const_cast<char*>( folderPath.c_str() );
+        }
+        return nullptr;
     }
 
     FFResult SetFloatParameter( unsigned int dwIndex, float value ) override {
