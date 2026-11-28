@@ -4,9 +4,6 @@
 #include <vector>
 #include <filesystem>
 
-// Configurações obrigatórias para o Resolume carregar o arquivo como uma DLL estável
-#include <FFGLSDK.h>
-
 // Biblioteca leve para carregar qualquer JPG ou PNG na GPU
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -115,5 +112,12 @@ public:
     }
 };
 
-// Registra o plugin no ecossistema FreeFrameGL do Resolume
-GUID_CMP(FFGLSlideshow, "SLID", "Manual Slideshow");
+// Registra o plugin de forma estática com os padrões exigidos pelo Resolume
+static ffgl::PluginInstance p = ffgl::PluginInstance::Create< FFGLSlideshow >(
+    "SLID",              // ID única de 4 letras
+    "Manual Slideshow",   // Nome que aparece na lista do Resolume
+    "Slideshow Generator",// Descrição curta
+    1,                   // Versão maior
+    0,                   // Versão menor
+    FF_GENERATOR         // Tipo de plugin (Gerador)
+);
