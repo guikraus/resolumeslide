@@ -112,12 +112,5 @@ public:
     }
 };
 
-// Registra o plugin de forma estática com os padrões exigidos pelo Resolume
-static ffgl::PluginInstance p = ffgl::PluginInstance::Create< FFGLSlideshow >(
-    "SLID",              // ID única de 4 letras
-    "Manual Slideshow",   // Nome que aparece na lista do Resolume
-    "Slideshow Generator",// Descrição curta
-    1,                   // Versão maior
-    0,                   // Versão menor
-    FF_GENERATOR         // Tipo de plugin (Gerador)
-);
+// Nova sintaxe padronizada do SDK do Resolume para registrar o plugin
+static ffgl::PluginInstance p = ffgl::PluginInstance( []() { return new FFGLSlideshow(); }, "SLID", "Manual Slideshow", FF_GENERATOR );
