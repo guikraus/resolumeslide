@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include <windows.h>
+#include <shlobj.h>
 #include <wincodec.h>
 
 #include "../../lib/ffgl/FFGLPluginSDK.h"
@@ -11,18 +12,22 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include <algorithm>
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
 
 namespace fs = std::filesystem;
 
 enum ParamID : FFUInt32
 {
-    PARAM_NEXT = 0,
-    PARAM_PREV = 1,
-    PARAM_TAKE = 2,
-    PARAM_RELOAD = 3
+    PARAM_BROWSE = 0,
+    PARAM_NEXT   = 1,
+    PARAM_PREV   = 2,
+    PARAM_TAKE   = 3,
+    PARAM_RELOAD = 4,
+    PARAM_FOLDER = 5
 };
 
 static const char vertexShaderCode[] = R"(#version 410 core
@@ -46,7 +51,44 @@ void main()
 }
 )";
 
-// Carrega JPG/PNG/BMP nativamente pelo Windows Imaging Component (WIC)
+// Abre a janela nativa do Windows para selecionar uma pasta
+static std::string SelectFolderDialog()
+{
+    std::string result;
+    IFileOpenDialog* pfd = nullptr;
+    if( SUCCEEDED( CoCreateInstance( CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &pfd ) ) ) )
+    {
+        DWORD dwOptions = 0;
+        if( SUCCEEDED( pfd->GetOptions( &dwOptions ) ) )
+        {
+            pfd->SetOptions( dwOptions | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM );
+        }
+        pfd->SetTitle( L"Selecione a pasta com as fotos do Slideshow" );
+
+        if( SUCCEEDED( pfd->Show( nullptr ) ) )
+        {
+            IShellItem* psi = nullptr;
+            if( SUCCEEDED( pfd->GetResult( &psi ) ) )
+            {
+                PWSTR pszPath = nullptr;
+                if( SUCCEEDED( psi->GetDisplayName( SIGDN_FILESYSPATH, &pszPath ) ) )
+                {
+                    int sizeNeeded = WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, nullptr, 0, nullptr, nullptr );
+                    if( sizeNeeded > 0 )
+                    {
+                        result.resize( sizeNeeded - 1 );
+                        WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, &result[0], sizeNeeded, nullptr, nullptr );
+                    }
+                    CoTaskMemFree( pszPath );
+                }
+                psi->Release();
+            }
+        }
+        pfd->Release();
+    }
+    return result;
+}
+
 static bool LoadImageWIC( const std::wstring& filePath, std::vector<unsigned char>& outPixels, int& outWidth, int& outHeight )
 {
     IWICImagingFactory* factory = nullptr;
@@ -110,11 +152,13 @@ private:
     int previewIndex = 0;
     int liveIndex = 0;
 
-    std::string folderPath = "C:/ResolumeSlideshow/";
+    std::string folderPath = "C:/ResolumeSlideshow";
+    bool needsReload = true;
 
-    float paramNext = 0.0f;
-    float paramPrev = 0.0f;
-    float paramTake = 0.0f;
+    float paramBrowse = 0.0f;
+    float paramNext   = 0.0f;
+    float paramPrev   = 0.0f;
+    float paramTake   = 0.0f;
     float paramReload = 0.0f;
 
     ffglex::FFGLShader shader;
@@ -130,23 +174,38 @@ private:
         previewIndex = 0;
         liveIndex = 0;
 
-        if( !fs::exists( folderPath ) || !fs::is_directory( folderPath ) )
+        std::string cleanPath = folderPath;
+        cleanPath.erase( std::remove( cleanPath.begin(), cleanPath.end(), '\"' ), cleanPath.end() );
+
+        if( cleanPath.empty() )
             return;
 
-        CoInitializeEx( nullptr, COINIT_MULTITHREADED );
+        std::error_code ec;
+        fs::path p( cleanPath );
+        if( !fs::exists( p, ec ) || !fs::is_directory( p, ec ) )
+            return;
 
-        for( const auto& entry : fs::directory_iterator( folderPath ) )
+        CoInitializeEx( nullptr, COINIT_APARTMENTTHREADED );
+
+        std::vector<fs::path> files;
+        for( const auto& entry : fs::directory_iterator( p, ec ) )
         {
-            if( !entry.is_regular_file() )
-                continue;
+            if( entry.is_regular_file( ec ) )
+                files.push_back( entry.path() );
+        }
+        std::sort( files.begin(), files.end() );
 
-            std::string ext = entry.path().extension().string();
-            if( ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".JPG" || ext == ".JPEG" || ext == ".PNG" )
+        for( const auto& filePath : files )
+        {
+            std::string ext = filePath.extension().string();
+            std::transform( ext.begin(), ext.end(), ext.begin(), ::tolower );
+
+            if( ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" )
             {
                 int width = 0, height = 0;
                 std::vector<unsigned char> pixels;
 
-                if( LoadImageWIC( entry.path().wstring(), pixels, width, height ) )
+                if( LoadImageWIC( filePath.wstring(), pixels, width, height ) )
                 {
                     GLuint texID = 0;
                     glGenTextures( 1, &texID );
@@ -172,10 +231,12 @@ public:
         SetMinInputs( 0 );
         SetMaxInputs( 0 );
 
-        SetParamInfo( PARAM_NEXT, "Next Photo", FF_TYPE_EVENT, 0.0f );
-        SetParamInfo( PARAM_PREV, "Prev Photo", FF_TYPE_EVENT, 0.0f );
-        SetParamInfo( PARAM_TAKE, "TAKE (Live)", FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_BROWSE, "Select Folder", FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_NEXT,   "Next Photo",    FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_PREV,   "Prev Photo",    FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_TAKE,   "TAKE (Live)",   FF_TYPE_EVENT, 0.0f );
         SetParamInfo( PARAM_RELOAD, "Reload Folder", FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_FOLDER, "Folder Path",   FF_TYPE_TEXT,  folderPath.c_str() );
     }
 
     ~FFGLSlideshow() override {}
@@ -193,7 +254,7 @@ public:
             return FF_FAIL;
         }
 
-        LoadImagesFromFolder();
+        needsReload = true;
         return CFFGLPlugin::InitGL( vp );
     }
 
@@ -212,9 +273,22 @@ public:
 
     FFResult ProcessOpenGL( ProcessOpenGLStruct* pGL ) override
     {
-        if( paramReload > 0.5f )
+        if( paramBrowse > 0.5f )
+        {
+            paramBrowse = 0.0f;
+            CoInitializeEx( nullptr, COINIT_APARTMENTTHREADED );
+            std::string chosen = SelectFolderDialog();
+            if( !chosen.empty() )
+            {
+                folderPath = chosen;
+                needsReload = true;
+            }
+        }
+
+        if( needsReload || paramReload > 0.5f )
         {
             LoadImagesFromFolder();
+            needsReload = false;
             paramReload = 0.0f;
         }
 
@@ -254,54 +328,16 @@ public:
         return FF_SUCCESS;
     }
 
-    FFResult SetFloatParameter( unsigned int dwIndex, float value ) override
+    FFResult SetTextParameter( unsigned int dwIndex, const char* value ) override
     {
-        switch( dwIndex )
+        if( dwIndex == PARAM_FOLDER && value != nullptr )
         {
-        case PARAM_NEXT:
-            paramNext = value;
+            folderPath = value;
+            needsReload = true;
             return FF_SUCCESS;
-        case PARAM_PREV:
-            paramPrev = value;
-            return FF_SUCCESS;
-        case PARAM_TAKE:
-            paramTake = value;
-            return FF_SUCCESS;
-        case PARAM_RELOAD:
-            paramReload = value;
-            return FF_SUCCESS;
-        default:
-            return FF_FAIL;
         }
+        return FF_FAIL;
     }
 
-    float GetFloatParameter( unsigned int dwIndex ) override
+    char* GetTextParameter( unsigned int dwIndex ) override
     {
-        switch( dwIndex )
-        {
-        case PARAM_NEXT:
-            return paramNext;
-        case PARAM_PREV:
-            return paramPrev;
-        case PARAM_TAKE:
-            return paramTake;
-        case PARAM_RELOAD:
-            return paramReload;
-        default:
-            return 0.0f;
-        }
-    }
-};
-
-static CFFGLPluginInfo PluginInfo(
-    PluginFactory<FFGLSlideshow>,
-    "SLID",
-    "Manual Slideshow",
-    2,
-    1,
-    1,
-    000,
-    FF_SOURCE,
-    "Manual Image Slideshow Generator",
-    "Custom FFGL Plugin"
-);
