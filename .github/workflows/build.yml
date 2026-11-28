@@ -24,6 +24,9 @@ jobs:
           $glewHeader = Get-ChildItem -Recurse -Filter "glew.h" | Select-Object -First 1
           $glInclude = Split-Path (Split-Path $glewHeader.FullName -Parent) -Parent
 
+          $glewLib = Get-ChildItem -Recurse -Filter "*glew*.lib" | Where-Object { $_.FullName -match "64" -or $_.FullName -match "win" -or $_.FullName -match "lib" } | Select-Object -First 1
+          Write-Host "Biblioteca GLEW encontrada: $($glewLib.FullName)"
+
           $extraSources = @()
           $glewSource = Get-ChildItem -Recurse -Filter "glew.c" | Select-Object -First 1
           if ($glewSource) { $extraSources += $glewSource.FullName }
@@ -36,6 +39,7 @@ jobs:
           source/lib/ffgl/*.cpp `
           source/lib/ffglex/*.cpp `
           $extraSources `
+          "$($glewLib.FullName)" `
           opengl32.lib user32.lib gdi32.lib ole32.lib windowscodecs.lib `
           /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
 
