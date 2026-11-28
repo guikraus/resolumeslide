@@ -4,12 +4,14 @@
 #include "../../lib/ffglex/FFGLScopedShaderBinding.h"
 #include "../../lib/ffglex/FFGLScopedSamplerActivation.h"
 
+#include <windows.h>
+#include <wincodec.h>
 #include <string>
 #include <vector>
 #include <filesystem>
 
-#define STB_IMAGE_IMPLEMENTATION
-#include "stb_image.h"
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
 
 namespace fs = std::filesystem;
 
@@ -38,10 +40,66 @@ in vec2 uv;
 out vec4 fragColor;
 void main()
 {
-    // Inverte o eixo Y porque o stb_image carrega de cima para baixo e o OpenGL de baixo para cima
     fragColor = texture( inputTexture, vec2( uv.x, 1.0 - uv.y ) );
 }
 )";
+
+// Carrega JPG/PNG/BMP nativamente pelo Windows Imaging Component (WIC)
+static bool LoadImageWIC( const std::wstring& filePath, std::vector<unsigned char>& outPixels, int& outWidth, int& outHeight )
+{
+    IWICImagingFactory* factory = nullptr;
+    if( FAILED( CoCreateInstance( CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &factory ) ) ) )
+        return false;
+
+    IWICBitmapDecoder* decoder = nullptr;
+    if( FAILED( factory->CreateDecoderFromFilename( filePath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder ) ) )
+    {
+        factory->Release();
+        return false;
+    }
+
+    IWICBitmapFrameDecode* frame = nullptr;
+    if( FAILED( decoder->GetFrame( 0, &frame ) ) )
+    {
+        decoder->Release();
+        factory->Release();
+        return false;
+    }
+
+    UINT w = 0, h = 0;
+    frame->GetSize( &w, &h );
+
+    IWICFormatConverter* converter = nullptr;
+    if( FAILED( factory->CreateFormatConverter( &converter ) ) )
+    {
+        frame->Release();
+        decoder->Release();
+        factory->Release();
+        return false;
+    }
+
+    if( FAILED( converter->Initialize( frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom ) ) )
+    {
+        converter->Release();
+        frame->Release();
+        decoder->Release();
+        factory->Release();
+        return false;
+    }
+
+    outWidth = static_cast<int>( w );
+    outHeight = static_cast<int>( h );
+    outPixels.resize( w * h * 4 );
+
+    HRESULT hr = converter->CopyPixels( nullptr, w * 4, static_cast<UINT>( outPixels.size() ), outPixels.data() );
+
+    converter->Release();
+    frame->Release();
+    decoder->Release();
+    factory->Release();
+
+    return SUCCEEDED( hr );
+}
 
 class FFGLSlideshow : public CFFGLPlugin
 {
@@ -73,6 +131,8 @@ private:
         if( !fs::exists( folderPath ) || !fs::is_directory( folderPath ) )
             return;
 
+        CoInitializeEx( nullptr, COINIT_MULTITHREADED );
+
         for( const auto& entry : fs::directory_iterator( folderPath ) )
         {
             if( !entry.is_regular_file() )
@@ -81,10 +141,10 @@ private:
             std::string ext = entry.path().extension().string();
             if( ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".JPG" || ext == ".JPEG" || ext == ".PNG" )
             {
-                int width = 0, height = 0, channels = 0;
-                unsigned char* data = stbi_load( entry.path().string().c_str(), &width, &height, &channels, 4 );
+                int width = 0, height = 0;
+                std::vector<unsigned char> pixels;
 
-                if( data )
+                if( LoadImageWIC( entry.path().wstring(), pixels, width, height ) )
                 {
                     GLuint texID = 0;
                     glGenTextures( 1, &texID );
@@ -95,10 +155,9 @@ private:
                     glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
                     glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
 
-                    glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data );
+                    glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
 
                     textureIDs.push_back( texID );
-                    stbi_image_free( data );
                 }
             }
         }
@@ -151,7 +210,6 @@ public:
 
     FFResult ProcessOpenGL( ProcessOpenGLStruct* pGL ) override
     {
-        // Botão Reload Folder
         if( paramReload > 0.5f )
         {
             LoadImagesFromFolder();
@@ -163,7 +221,6 @@ public:
 
         int numPhotos = static_cast<int>( textureIDs.size() );
 
-        // Lógica dos botões de evento
         if( paramNext > 0.5f )
         {
             previewIndex = ( previewIndex + 1 ) % numPhotos;
@@ -183,7 +240,6 @@ public:
         if( liveIndex >= numPhotos )
             liveIndex = 0;
 
-        // Renderização moderna via OpenGL Core Profile (Shader + ScreenQuad)
         ffglex::ScopedShaderBinding shaderBinding( shader.GetGLID() );
         ffglex::ScopedSamplerActivation activateSampler( 0 );
 
