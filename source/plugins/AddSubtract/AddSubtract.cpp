@@ -20,8 +20,7 @@
 
 namespace fs = std::filesystem;
 
-enum ParamID : FFUInt32
-{
+enum ParamID : FFUInt32 {
     PARAM_BROWSE = 0,
     PARAM_NEXT   = 1,
     PARAM_PREV   = 2,
@@ -34,47 +33,30 @@ static const char vertexShaderCode[] = R"(#version 410 core
 layout( location = 0 ) in vec4 vPosition;
 layout( location = 1 ) in vec2 vUV;
 out vec2 uv;
-void main()
-{
-    gl_Position = vPosition;
-    uv = vUV;
-}
+void main() { gl_Position = vPosition; uv = vUV; }
 )";
 
 static const char fragmentShaderCode[] = R"(#version 410 core
 uniform sampler2D inputTexture;
 in vec2 uv;
 out vec4 fragColor;
-void main()
-{
-    fragColor = texture( inputTexture, vec2( uv.x, 1.0 - uv.y ) );
-}
+void main() { fragColor = texture( inputTexture, vec2( uv.x, 1.0 - uv.y ) ); }
 )";
 
-static std::string SelectFolderDialog()
-{
+static std::string SelectFolderDialog() {
     std::string result;
     IFileOpenDialog* pfd = nullptr;
-    if( SUCCEEDED( CoCreateInstance( CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &pfd ) ) ) )
-    {
+    if( SUCCEEDED( CoCreateInstance( CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &pfd ) ) ) ) {
         DWORD dwOptions = 0;
-        if( SUCCEEDED( pfd->GetOptions( &dwOptions ) ) )
-        {
-            pfd->SetOptions( dwOptions | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM );
-        }
+        if( SUCCEEDED( pfd->GetOptions( &dwOptions ) ) ) pfd->SetOptions( dwOptions | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM );
         pfd->SetTitle( L"Selecione a pasta com as fotos do Slideshow" );
-
-        if( SUCCEEDED( pfd->Show( nullptr ) ) )
-        {
+        if( SUCCEEDED( pfd->Show( nullptr ) ) ) {
             IShellItem* psi = nullptr;
-            if( SUCCEEDED( pfd->GetResult( &psi ) ) )
-            {
+            if( SUCCEEDED( pfd->GetResult( &psi ) ) ) {
                 PWSTR pszPath = nullptr;
-                if( SUCCEEDED( psi->GetDisplayName( SIGDN_FILESYSPATH, &pszPath ) ) )
-                {
+                if( SUCCEEDED( psi->GetDisplayName( SIGDN_FILESYSPATH, &pszPath ) ) ) {
                     int sizeNeeded = WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, nullptr, 0, nullptr, nullptr );
-                    if( sizeNeeded > 0 )
-                    {
+                    if( sizeNeeded > 0 ) {
                         result.resize( sizeNeeded - 1 );
                         WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, &result[0], sizeNeeded, nullptr, nullptr );
                     }
@@ -88,135 +70,69 @@ static std::string SelectFolderDialog()
     return result;
 }
 
-static bool LoadImageWIC( const std::wstring& filePath, std::vector<unsigned char>& outPixels, int& outWidth, int& outHeight )
-{
+static bool LoadImageWIC( const std::wstring& filePath, std::vector<unsigned char>& outPixels, int& outWidth, int& outHeight ) {
     IWICImagingFactory* factory = nullptr;
-    if( FAILED( CoCreateInstance( CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &factory ) ) ) )
-        return false;
-
+    if( FAILED( CoCreateInstance( CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &factory ) ) ) ) return false;
     IWICBitmapDecoder* decoder = nullptr;
-    if( FAILED( factory->CreateDecoderFromFilename( filePath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder ) ) )
-    {
-        factory->Release();
-        return false;
-    }
-
+    if( FAILED( factory->CreateDecoderFromFilename( filePath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder ) ) ) { factory->Release(); return false; }
     IWICBitmapFrameDecode* frame = nullptr;
-    if( FAILED( decoder->GetFrame( 0, &frame ) ) )
-    {
-        decoder->Release();
-        factory->Release();
-        return false;
-    }
-
+    if( FAILED( decoder->GetFrame( 0, &frame ) ) ) { decoder->Release(); factory->Release(); return false; }
     UINT w = 0, h = 0;
     frame->GetSize( &w, &h );
-
     IWICFormatConverter* converter = nullptr;
-    if( FAILED( factory->CreateFormatConverter( &converter ) ) )
-    {
-        frame->Release();
-        decoder->Release();
-        factory->Release();
-        return false;
-    }
-
-    if( FAILED( converter->Initialize( frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom ) ) )
-    {
-        converter->Release();
-        frame->Release();
-        decoder->Release();
-        factory->Release();
-        return false;
-    }
-
+    if( FAILED( factory->CreateFormatConverter( &converter ) ) ) { frame->Release(); decoder->Release(); factory->Release(); return false; }
+    if( FAILED( converter->Initialize( frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom ) ) ) { converter->Release(); frame->Release(); decoder->Release(); factory->Release(); return false; }
     outWidth = static_cast<int>( w );
     outHeight = static_cast<int>( h );
     outPixels.resize( w * h * 4 );
-
     HRESULT hr = converter->CopyPixels( nullptr, w * 4, static_cast<UINT>( outPixels.size() ), outPixels.data() );
-
-    converter->Release();
-    frame->Release();
-    decoder->Release();
-    factory->Release();
-
+    converter->Release(); frame->Release(); decoder->Release(); factory->Release();
     return SUCCEEDED( hr );
 }
 
-class FFGLSlideshow : public CFFGLPlugin
-{
+class FFGLSlideshow : public CFFGLPlugin {
 private:
     std::vector<GLuint> textureIDs;
     int previewIndex = 0;
     int liveIndex = 0;
-
     std::string folderPath = "C:/ResolumeSlideshow";
     bool needsReload = true;
-
-    float paramBrowse = 0.0f;
-    float paramNext   = 0.0f;
-    float paramPrev   = 0.0f;
-    float paramTake   = 0.0f;
-    float paramReload = 0.0f;
-
+    float paramBrowse = 0.0f, paramNext = 0.0f, paramPrev = 0.0f, paramTake = 0.0f, paramReload = 0.0f;
     ffglex::FFGLShader shader;
     ffglex::FFGLScreenQuad quad;
 
-    void LoadImagesFromFolder()
-    {
-        for( GLuint tex : textureIDs )
-        {
-            glDeleteTextures( 1, &tex );
-        }
+    void LoadImagesFromFolder() {
+        for( GLuint tex : textureIDs ) glDeleteTextures( 1, &tex );
         textureIDs.clear();
         previewIndex = 0;
         liveIndex = 0;
-
         std::string cleanPath = folderPath;
         cleanPath.erase( std::remove( cleanPath.begin(), cleanPath.end(), '\"' ), cleanPath.end() );
-
-        if( cleanPath.empty() )
-            return;
-
+        if( cleanPath.empty() ) return;
         std::error_code ec;
         fs::path p( cleanPath );
-        if( !fs::exists( p, ec ) || !fs::is_directory( p, ec ) )
-            return;
-
+        if( !fs::exists( p, ec ) || !fs::is_directory( p, ec ) ) return;
         CoInitializeEx( nullptr, COINIT_APARTMENTTHREADED );
-
         std::vector<fs::path> files;
-        for( const auto& entry : fs::directory_iterator( p, ec ) )
-        {
-            if( entry.is_regular_file( ec ) )
-                files.push_back( entry.path() );
+        for( const auto& entry : fs::directory_iterator( p, ec ) ) {
+            if( entry.is_regular_file( ec ) ) files.push_back( entry.path() );
         }
         std::sort( files.begin(), files.end() );
-
-        for( const auto& filePath : files )
-        {
+        for( const auto& filePath : files ) {
             std::string ext = filePath.extension().string();
             std::transform( ext.begin(), ext.end(), ext.begin(), ::tolower );
-
-            if( ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" )
-            {
+            if( ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" ) {
                 int width = 0, height = 0;
                 std::vector<unsigned char> pixels;
-
-                if( LoadImageWIC( filePath.wstring(), pixels, width, height ) )
-                {
+                if( LoadImageWIC( filePath.wstring(), pixels, width, height ) ) {
                     GLuint texID = 0;
                     glGenTextures( 1, &texID );
                     glBindTexture( GL_TEXTURE_2D, texID );
-
                     glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
                     glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
                     glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
                     glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
-
                     glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
-
                     textureIDs.push_back( texID );
                 }
             }
@@ -225,11 +141,9 @@ private:
     }
 
 public:
-    FFGLSlideshow()
-    {
+    FFGLSlideshow() {
         SetMinInputs( 0 );
         SetMaxInputs( 0 );
-
         SetParamInfo( PARAM_BROWSE, "Select Folder", FF_TYPE_EVENT, 0.0f );
         SetParamInfo( PARAM_NEXT,   "Next Photo",    FF_TYPE_EVENT, 0.0f );
         SetParamInfo( PARAM_PREV,   "Prev Photo",    FF_TYPE_EVENT, 0.0f );
@@ -240,105 +154,75 @@ public:
 
     ~FFGLSlideshow() override {}
 
-    FFResult InitGL( const FFGLViewportStruct* vp ) override
-    {
-        if( !shader.Compile( vertexShaderCode, fragmentShaderCode ) )
-        {
-            DeInitGL();
-            return FF_FAIL;
-        }
-        if( !quad.Initialise() )
-        {
-            DeInitGL();
-            return FF_FAIL;
-        }
-
+    FFResult InitGL( const FFGLViewportStruct* vp ) override {
+        if( !shader.Compile( vertexShaderCode, fragmentShaderCode ) || !quad.Initialise() ) { DeInitGL(); return FF_FAIL; }
         needsReload = true;
         return CFFGLPlugin::InitGL( vp );
     }
 
-    FFResult DeInitGL() override
-    {
-        for( GLuint tex : textureIDs )
-        {
-            glDeleteTextures( 1, &tex );
-        }
+    FFResult DeInitGL() override {
+        for( GLuint tex : textureIDs ) glDeleteTextures( 1, &tex );
         textureIDs.clear();
-
         shader.FreeGLResources();
         quad.Release();
         return CFFGLPlugin::DeInitGL();
     }
 
-    FFResult ProcessOpenGL( ProcessOpenGLStruct* pGL ) override
-    {
-        if( paramBrowse > 0.5f )
-        {
+    FFResult ProcessOpenGL( ProcessOpenGLStruct* pGL ) override {
+        if( paramBrowse > 0.5f ) {
             paramBrowse = 0.0f;
             CoInitializeEx( nullptr, COINIT_APARTMENTTHREADED );
             std::string chosen = SelectFolderDialog();
-            if( !chosen.empty() )
-            {
-                folderPath = chosen;
-                needsReload = true;
-            }
+            if( !chosen.empty() ) { folderPath = chosen; needsReload = true; }
         }
-
-        if( needsReload || paramReload > 0.5f )
-        {
+        if( needsReload || paramReload > 0.5f ) {
             LoadImagesFromFolder();
             needsReload = false;
             paramReload = 0.0f;
         }
-
-        if( textureIDs.empty() )
-            return FF_SUCCESS;
-
+        if( textureIDs.empty() ) return FF_SUCCESS;
         int numPhotos = static_cast<int>( textureIDs.size() );
-
-        if( paramNext > 0.5f )
-        {
-            previewIndex = ( previewIndex + 1 ) % numPhotos;
-            paramNext = 0.0f;
-        }
-        if( paramPrev > 0.5f )
-        {
-            previewIndex = ( previewIndex - 1 + numPhotos ) % numPhotos;
-            paramPrev = 0.0f;
-        }
-        if( paramTake > 0.5f )
-        {
-            liveIndex = previewIndex;
-            paramTake = 0.0f;
-        }
-
-        if( liveIndex >= numPhotos )
-            liveIndex = 0;
+        if( paramNext > 0.5f ) { previewIndex = ( previewIndex + 1 ) % numPhotos; paramNext = 0.0f; }
+        if( paramPrev > 0.5f ) { previewIndex = ( previewIndex - 1 + numPhotos ) % numPhotos; paramPrev = 0.0f; }
+        if( paramTake > 0.5f ) { liveIndex = previewIndex; paramTake = 0.0f; }
+        if( liveIndex >= numPhotos ) liveIndex = 0;
 
         ffglex::ScopedShaderBinding shaderBinding( shader.GetGLID() );
         ffglex::ScopedSamplerActivation activateSampler( 0 );
-
         glBindTexture( GL_TEXTURE_2D, textureIDs[ liveIndex ] );
         shader.Set( "inputTexture", 0 );
-
         quad.Draw();
-
         glBindTexture( GL_TEXTURE_2D, 0 );
         return FF_SUCCESS;
     }
 
-    FFResult SetTextParameter( unsigned int dwIndex, const char* value ) override
-    {
-        if( dwIndex == PARAM_FOLDER && value != nullptr )
-        {
-            folderPath = value;
-            needsReload = true;
-            return FF_SUCCESS;
-        }
+    FFResult SetTextParameter( unsigned int dwIndex, const char* value ) override {
+        if( dwIndex == PARAM_FOLDER && value != nullptr ) { folderPath = value; needsReload = true; return FF_SUCCESS; }
         return FF_FAIL;
     }
 
-    char* GetTextParameter( unsigned int dwIndex ) override
-    {
-        if( dwIndex == PARAM_FOLDER )
-        {
+    char* GetTextParameter( unsigned int dwIndex ) override {
+        return ( dwIndex == PARAM_FOLDER ) ? const_cast<char*>( folderPath.c_str() ) : nullptr;
+    }
+
+    FFResult SetFloatParameter( unsigned int dwIndex, float value ) override {
+        switch( dwIndex ) {
+            case PARAM_BROWSE: paramBrowse = value; return FF_SUCCESS;
+            case PARAM_NEXT:   paramNext = value;   return FF_SUCCESS;
+            case PARAM_PREV:   paramPrev = value;   return FF_SUCCESS;
+            case PARAM_TAKE:   paramTake = value;   return FF_SUCCESS;
+            case PARAM_RELOAD: paramReload = value; return FF_SUCCESS;
+            default: return FF_FAIL;
+        }
+    }
+
+    float GetFloatParameter( unsigned int dwIndex ) override {
+        switch( dwIndex ) {
+            case PARAM_BROWSE: return paramBrowse;
+            case PARAM_NEXT:   return paramNext;
+            case PARAM_PREV:   return paramPrev;
+            case PARAM_TAKE:   return paramTake;
+            case PARAM_RELOAD: return paramReload;
+            default: return 0.0f;
+        }
+    }
