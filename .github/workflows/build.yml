@@ -1,17 +1,31 @@
-name: Build OGKBlur DLL
-on: [push, workflow_dispatch]
+name: Compilar FFGL DLL para o Resolume
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
 jobs:
   build:
     runs-on: windows-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Compilar DLL com MSBuild
-        run: |
-          $sdk = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" | Where-Object { $_.Name -match "^10\." } | Sort-Object Name -Descending | Select-Object -First 1).Name
-          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
-          & $msbuild "build\windows\AddSubtract.vcxproj" /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=$sdk /p:PlatformToolset=v143
-      - name: Empacotar DLL
-        uses: actions/upload-artifact@v4
-        with:
-          name: OGKBlur-Plugin-Resolume
-          path: "**/*AddSubtract*.dll"
+    - name: Baixar o codigo do repositorio
+      uses: actions/checkout@v4
+
+    - name: Baixar o SDK oficial do Resolume FFGL
+      run: |
+        git clone https://github.com ffgl_sdk
+
+    - name: Configurar o compilador MSVC na Nuvem
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Compilar a DLL em 64-bit (Release)
+      run: |
+        cl.exe /O2 /D_USRDLL /D_WINDLL ./source/plugins/AddSubstract/*.cpp /I"./ffgl_sdk/source/lib/FFGLSDK/" /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
+
+    - name: Disponibilizar o download da sua .DLL pronta
+      uses: actions/upload-artifact@v4
+      with:
+        name: Plugin-Resolume-DLL
+        path: FFGLSlideshow.dll
