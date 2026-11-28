@@ -24,15 +24,16 @@
 namespace fs = std::filesystem;
 
 enum ParamID : FFUInt32 {
-    PARAM_BROWSE   = 0,
-    PARAM_NEXT     = 1,
-    PARAM_PREV     = 2,
-    PARAM_TAKE     = 3,
-    PARAM_RELOAD   = 4,
-    PARAM_PREVIEW_NUM = 5,
-    PARAM_LIVE_NUM    = 6,
-    PARAM_TOTAL_NUM   = 7,
-    PARAM_FOLDER   = 8
+    PARAM_BROWSE      = 0,
+    PARAM_NEXT        = 1,
+    PARAM_PREV        = 2,
+    PARAM_TAKE        = 3,
+    PARAM_SHOW_PREV   = 4,
+    PARAM_RELOAD      = 5,
+    PARAM_PREVIEW_NUM = 6,
+    PARAM_LIVE_NUM    = 7,
+    PARAM_TOTAL_NUM   = 8,
+    PARAM_FOLDER      = 9
 };
 
 static const char vertexShaderCode[] = R"(#version 410 core
@@ -65,7 +66,7 @@ static std::string SelectFolderDialogThreadSafe() {
                     int sizeNeeded = WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, nullptr, 0, nullptr, nullptr );
                     if( sizeNeeded > 0 ) {
                         result.resize( sizeNeeded - 1 );
-                       WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, result.data(), sizeNeeded, nullptr, nullptr );
+                        WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, result.data(), sizeNeeded, nullptr, nullptr );
                     }
                     CoTaskMemFree( pszPath );
                 }
@@ -102,6 +103,8 @@ private:
     std::vector<GLuint> textureIDs;
     int previewIndex = 0;
     int liveIndex = 0;
+    bool showPreviewMode = false;
+
     std::string folderPath = "C:/ResolumeSlideshow";
     std::mutex pathMutex;
     std::atomic<bool> needsReload{ true };
@@ -171,6 +174,7 @@ public:
         SetParamInfo( PARAM_NEXT,        "Next Photo",    FF_TYPE_EVENT,    0.0f );
         SetParamInfo( PARAM_PREV,        "Prev Photo",    FF_TYPE_EVENT,    0.0f );
         SetParamInfo( PARAM_TAKE,        "TAKE (Live)",   FF_TYPE_EVENT,    0.0f );
+        SetParamInfo( PARAM_SHOW_PREV,   "Show Preview",  FF_TYPE_BOOLEAN,  0.0f );
         SetParamInfo( PARAM_RELOAD,      "Reload Folder", FF_TYPE_EVENT,    0.0f );
         SetParamInfo( PARAM_PREVIEW_NUM, "Preview Slide", FF_TYPE_STANDARD, 0.0f );
         SetParamInfo( PARAM_LIVE_NUM,    "Live Slide",    FF_TYPE_STANDARD, 0.0f );
@@ -218,12 +222,20 @@ public:
         int pSteps = pendingPrev.exchange( 0 );
         if( nSteps > 0 ) previewIndex = ( previewIndex + nSteps ) % numPhotos;
         if( pSteps > 0 ) previewIndex = ( previewIndex - ( pSteps % numPhotos ) + numPhotos ) % numPhotos;
-        if( pendingTake.exchange( false ) ) liveIndex = previewIndex;
-        if( liveIndex >= numPhotos ) liveIndex = 0;
+
+        if( pendingTake.exchange( false ) ) {
+            liveIndex = previewIndex;
+            showPreviewMode = false; // Volta automaticamente para a saída Live ao apertar TAKE
+        }
+
+        if( liveIndex >= numPhotos || liveIndex < 0 ) liveIndex = 0;
+        if( previewIndex >= numPhotos || previewIndex < 0 ) previewIndex = 0;
+
+        int indexToRender = showPreviewMode ? previewIndex : liveIndex;
 
         ffglex::ScopedShaderBinding shaderBinding( shader.GetGLID() );
         ffglex::ScopedSamplerActivation activateSampler( 0 );
-        glBindTexture( GL_TEXTURE_2D, textureIDs[ liveIndex ] );
+        glBindTexture( GL_TEXTURE_2D, textureIDs[ indexToRender ] );
         shader.Set( "inputTexture", 0 );
         quad.Draw();
         glBindTexture( GL_TEXTURE_2D, 0 );
@@ -266,6 +278,9 @@ public:
                 if( value > 0.5f && rawTake <= 0.5f ) pendingTake = true;
                 rawTake = value;
                 return FF_SUCCESS;
+            case PARAM_SHOW_PREV:
+                showPreviewMode = ( value > 0.5f );
+                return FF_SUCCESS;
             case PARAM_RELOAD:
                 if( value > 0.5f && rawReload <= 0.5f ) needsReload = true;
                 rawReload = value;
@@ -282,6 +297,7 @@ public:
             case PARAM_NEXT:        return rawNext;
             case PARAM_PREV:        return rawPrev;
             case PARAM_TAKE:        return rawTake;
+            case PARAM_SHOW_PREV:   return showPreviewMode ? 1.0f : 0.0f;
             case PARAM_RELOAD:      return rawReload;
             case PARAM_PREVIEW_NUM: return ( total > 0 ) ? static_cast<float>( previewIndex + 1 ) / 100.0f : 0.0f;
             case PARAM_LIVE_NUM:    return ( total > 0 ) ? static_cast<float>( liveIndex + 1 ) / 100.0f : 0.0f;
