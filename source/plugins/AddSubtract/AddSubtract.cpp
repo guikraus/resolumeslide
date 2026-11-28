@@ -1,14 +1,12 @@
+#define NOMINMAX
+#include <windows.h>
+#include <wincodec.h>
+
 #include "../../lib/ffgl/FFGLPluginSDK.h"
 #include "../../lib/ffglex/FFGLShader.h"
 #include "../../lib/ffglex/FFGLScreenQuad.h"
 #include "../../lib/ffglex/FFGLScopedShaderBinding.h"
 #include "../../lib/ffglex/FFGLScopedSamplerActivation.h"
-
-#include <windows.h>
-#include <wincodec.h>
-#include <string>
-#include <vector>
-#include <filesystem>
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
