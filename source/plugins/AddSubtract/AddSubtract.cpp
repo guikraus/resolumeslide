@@ -8,6 +8,10 @@
 #include "../../lib/ffglex/FFGLScopedShaderBinding.h"
 #include "../../lib/ffglex/FFGLScopedSamplerActivation.h"
 
+#include <string>
+#include <vector>
+#include <filesystem>
+
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 
