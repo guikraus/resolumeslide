@@ -23,17 +23,20 @@
 
 namespace fs = std::filesystem;
 
+// Memória compartilhada entre a instância Preview e a instância Live
+static std::mutex g_sharedMutex;
+static std::string g_sharedFolder = "C:/ResolumeSlideshow";
+static std::atomic<int> g_sharedLiveIndex{ 0 };
+static std::atomic<int> g_sharedFolderVersion{ 1 };
+
 enum ParamID : FFUInt32 {
-    PARAM_BROWSE      = 0,
-    PARAM_NEXT        = 1,
-    PARAM_PREV        = 2,
-    PARAM_TAKE        = 3,
-    PARAM_SHOW_PREV   = 4,
-    PARAM_RELOAD      = 5,
-    PARAM_PREVIEW_NUM = 6,
-    PARAM_LIVE_NUM    = 7,
-    PARAM_TOTAL_NUM   = 8,
-    PARAM_FOLDER      = 9
+    PARAM_BROWSE = 0,
+    PARAM_NEXT   = 1,
+    PARAM_PREV   = 2,
+    PARAM_TAKE   = 3,
+    PARAM_FIRST  = 4,
+    PARAM_RELOAD = 5,
+    PARAM_FOLDER = 6
 };
 
 static const char vertexShaderCode[] = R"(#version 410 core
@@ -101,19 +104,16 @@ static bool LoadImageWIC( const std::wstring& filePath, std::vector<unsigned cha
 class FFGLSlideshow : public CFFGLPlugin {
 private:
     std::vector<GLuint> textureIDs;
-    int previewIndex = 0;
-    int liveIndex = 0;
-    bool showPreviewMode = false;
-
-    std::string folderPath = "C:/ResolumeSlideshow";
-    std::mutex pathMutex;
-    std::atomic<bool> needsReload{ true };
+    int localIndex = 0;
+    int lastFolderVersion = 0;
+    int lastSharedLive = 0;
     std::atomic<bool> dialogOpen{ false };
 
-    float rawBrowse = 0.0f, rawNext = 0.0f, rawPrev = 0.0f, rawTake = 0.0f, rawReload = 0.0f;
+    float rawBrowse = 0.0f, rawNext = 0.0f, rawPrev = 0.0f, rawTake = 0.0f, rawFirst = 0.0f, rawReload = 0.0f;
     std::atomic<int> pendingNext{ 0 };
     std::atomic<int> pendingPrev{ 0 };
     std::atomic<bool> pendingTake{ false };
+    std::atomic<bool> pendingFirst{ false };
     std::atomic<bool> pendingBrowse{ false };
 
     ffglex::FFGLShader shader;
@@ -122,13 +122,12 @@ private:
     void LoadImagesFromFolder() {
         for( GLuint tex : textureIDs ) glDeleteTextures( 1, &tex );
         textureIDs.clear();
-        previewIndex = 0;
-        liveIndex = 0;
+        localIndex = 0;
 
         std::string cleanPath;
         {
-            std::lock_guard<std::mutex> lock( pathMutex );
-            cleanPath = folderPath;
+            std::lock_guard<std::mutex> lock( g_sharedMutex );
+            cleanPath = g_sharedFolder;
         }
         cleanPath.erase( std::remove( cleanPath.begin(), cleanPath.end(), '\"' ), cleanPath.end() );
         if( cleanPath.empty() ) return;
@@ -170,23 +169,20 @@ public:
     FFGLSlideshow() {
         SetMinInputs( 0 );
         SetMaxInputs( 0 );
-        SetParamInfo( PARAM_BROWSE,      "Select Folder", FF_TYPE_EVENT,    0.0f );
-        SetParamInfo( PARAM_NEXT,        "Next Photo",    FF_TYPE_EVENT,    0.0f );
-        SetParamInfo( PARAM_PREV,        "Prev Photo",    FF_TYPE_EVENT,    0.0f );
-        SetParamInfo( PARAM_TAKE,        "TAKE (Live)",   FF_TYPE_EVENT,    0.0f );
-        SetParamInfo( PARAM_SHOW_PREV,   "Show Preview",  FF_TYPE_BOOLEAN,  0.0f );
-        SetParamInfo( PARAM_RELOAD,      "Reload Folder", FF_TYPE_EVENT,    0.0f );
-        SetParamInfo( PARAM_PREVIEW_NUM, "Preview Slide", FF_TYPE_STANDARD, 0.0f );
-        SetParamInfo( PARAM_LIVE_NUM,    "Live Slide",    FF_TYPE_STANDARD, 0.0f );
-        SetParamInfo( PARAM_TOTAL_NUM,   "Total Slides",  FF_TYPE_STANDARD, 0.0f );
-        SetParamInfo( PARAM_FOLDER,      "Folder Path",   FF_TYPE_TEXT,     folderPath.c_str() );
+        SetParamInfo( PARAM_BROWSE, "Select Folder", FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_NEXT,   "Next Photo",    FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_PREV,   "Prev Photo",    FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_TAKE,   "TAKE to Live",  FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_FIRST,  "First Photo",   FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_RELOAD, "Reload Folder", FF_TYPE_EVENT, 0.0f );
+        SetParamInfo( PARAM_FOLDER, "Folder Path",   FF_TYPE_TEXT,  "C:/ResolumeSlideshow" );
     }
 
     ~FFGLSlideshow() override {}
 
     FFResult InitGL( const FFGLViewportStruct* vp ) override {
         if( !shader.Compile( vertexShaderCode, fragmentShaderCode ) || !quad.Initialise() ) { DeInitGL(); return FF_FAIL; }
-        needsReload = true;
+        lastFolderVersion = 0;
         return CFFGLPlugin::InitGL( vp );
     }
 
@@ -204,38 +200,48 @@ public:
                 std::thread( [this]() {
                     std::string chosen = SelectFolderDialogThreadSafe();
                     if( !chosen.empty() ) {
-                        std::lock_guard<std::mutex> lock( pathMutex );
-                        folderPath = chosen;
-                        needsReload = true;
+                        std::lock_guard<std::mutex> lock( g_sharedMutex );
+                        g_sharedFolder = chosen;
+                        g_sharedLiveIndex = 0;
+                        g_sharedFolderVersion++;
                     }
                     dialogOpen = false;
                 } ).detach();
             }
         }
-        if( needsReload.exchange( false ) ) {
+
+        int currentVersion = g_sharedFolderVersion.load();
+        if( lastFolderVersion != currentVersion ) {
             LoadImagesFromFolder();
+            lastFolderVersion = currentVersion;
         }
         if( textureIDs.empty() ) return FF_SUCCESS;
 
         int numPhotos = static_cast<int>( textureIDs.size() );
-        int nSteps = pendingNext.exchange( 0 );
-        int pSteps = pendingPrev.exchange( 0 );
-        if( nSteps > 0 ) previewIndex = ( previewIndex + nSteps ) % numPhotos;
-        if( pSteps > 0 ) previewIndex = ( previewIndex - ( pSteps % numPhotos ) + numPhotos ) % numPhotos;
 
-        if( pendingTake.exchange( false ) ) {
-            liveIndex = previewIndex;
-            showPreviewMode = false; // Volta automaticamente para a saída Live ao apertar TAKE
+        // Se outra instância apertou "TAKE to Live", sincroniza automaticamente
+        int sharedLive = g_sharedLiveIndex.load();
+        if( sharedLive != lastSharedLive ) {
+            lastSharedLive = sharedLive;
+            localIndex = sharedLive % numPhotos;
         }
 
-        if( liveIndex >= numPhotos || liveIndex < 0 ) liveIndex = 0;
-        if( previewIndex >= numPhotos || previewIndex < 0 ) previewIndex = 0;
+        if( pendingFirst.exchange( false ) ) localIndex = 0;
+        int nSteps = pendingNext.exchange( 0 );
+        int pSteps = pendingPrev.exchange( 0 );
+        if( nSteps > 0 ) localIndex = ( localIndex + nSteps ) % numPhotos;
+        if( pSteps > 0 ) localIndex = ( localIndex - ( pSteps % numPhotos ) + numPhotos ) % numPhotos;
+        if( localIndex >= numPhotos || localIndex < 0 ) localIndex = 0;
 
-        int indexToRender = showPreviewMode ? previewIndex : liveIndex;
+        // Envia a foto atual desta instância para todas as outras instâncias (ex: do Preview para o Live)
+        if( pendingTake.exchange( false ) ) {
+            lastSharedLive = localIndex;
+            g_sharedLiveIndex.store( localIndex );
+        }
 
         ffglex::ScopedShaderBinding shaderBinding( shader.GetGLID() );
         ffglex::ScopedSamplerActivation activateSampler( 0 );
-        glBindTexture( GL_TEXTURE_2D, textureIDs[ indexToRender ] );
+        glBindTexture( GL_TEXTURE_2D, textureIDs[ localIndex ] );
         shader.Set( "inputTexture", 0 );
         quad.Draw();
         glBindTexture( GL_TEXTURE_2D, 0 );
@@ -244,9 +250,9 @@ public:
 
     FFResult SetTextParameter( unsigned int dwIndex, const char* value ) override {
         if( dwIndex == PARAM_FOLDER && value != nullptr ) {
-            std::lock_guard<std::mutex> lock( pathMutex );
-            folderPath = value;
-            needsReload = true;
+            std::lock_guard<std::mutex> lock( g_sharedMutex );
+            g_sharedFolder = value;
+            g_sharedFolderVersion++;
             return FF_SUCCESS;
         }
         return FF_FAIL;
@@ -254,8 +260,8 @@ public:
 
     char* GetTextParameter( unsigned int dwIndex ) override {
         if( dwIndex == PARAM_FOLDER ) {
-            std::lock_guard<std::mutex> lock( pathMutex );
-            return const_cast<char*>( folderPath.c_str() );
+            std::lock_guard<std::mutex> lock( g_sharedMutex );
+            return const_cast<char*>( g_sharedFolder.c_str() );
         }
         return nullptr;
     }
@@ -278,11 +284,12 @@ public:
                 if( value > 0.5f && rawTake <= 0.5f ) pendingTake = true;
                 rawTake = value;
                 return FF_SUCCESS;
-            case PARAM_SHOW_PREV:
-                showPreviewMode = ( value > 0.5f );
+            case PARAM_FIRST:
+                if( value > 0.5f && rawFirst <= 0.5f ) pendingFirst = true;
+                rawFirst = value;
                 return FF_SUCCESS;
             case PARAM_RELOAD:
-                if( value > 0.5f && rawReload <= 0.5f ) needsReload = true;
+                if( value > 0.5f && rawReload <= 0.5f ) g_sharedFolderVersion++;
                 rawReload = value;
                 return FF_SUCCESS;
             default:
@@ -291,17 +298,13 @@ public:
     }
 
     float GetFloatParameter( unsigned int dwIndex ) override {
-        int total = static_cast<int>( textureIDs.size() );
         switch( dwIndex ) {
-            case PARAM_BROWSE:      return rawBrowse;
-            case PARAM_NEXT:        return rawNext;
-            case PARAM_PREV:        return rawPrev;
-            case PARAM_TAKE:        return rawTake;
-            case PARAM_SHOW_PREV:   return showPreviewMode ? 1.0f : 0.0f;
-            case PARAM_RELOAD:      return rawReload;
-            case PARAM_PREVIEW_NUM: return ( total > 0 ) ? static_cast<float>( previewIndex + 1 ) / 100.0f : 0.0f;
-            case PARAM_LIVE_NUM:    return ( total > 0 ) ? static_cast<float>( liveIndex + 1 ) / 100.0f : 0.0f;
-            case PARAM_TOTAL_NUM:   return static_cast<float>( total ) / 100.0f;
+            case PARAM_BROWSE: return rawBrowse;
+            case PARAM_NEXT:   return rawNext;
+            case PARAM_PREV:   return rawPrev;
+            case PARAM_TAKE:   return rawTake;
+            case PARAM_FIRST:  return rawFirst;
+            case PARAM_RELOAD: return rawReload;
             default: return 0.0f;
         }
     }
