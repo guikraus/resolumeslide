@@ -1,233 +1,117 @@
-#include <FFGLSDK.h>
-#include <cmath>
+#include <FFGLPluginSDK.h>
+#include <FFGLLogging.h>
+#include <string>
+#include <vector>
+#include <filesystem>
 
-using namespace ffglex;
+// Biblioteca leve para carregar qualquer JPG ou PNG na GPU
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
 
-enum ParamID : FFUInt32 {
-    PT_SF = 0, PT_PX, PT_PY, PT_CX, PT_CY, PT_RC, PT_BW,
-    PT_BC_R, PT_BC_G, PT_BC_B, PT_BC_A,
-    PT_BAM, PT_BGL, PT_SS, PT_ZB, PT_RB, PT_BA, PT_BB, PT_BS, PT_BV,
-    PT_COUNT
-};
+namespace fs = std::filesystem;
 
-static CFFGLPluginInfo PluginInfo(
-    PluginFactory< class OGKBlur >,
-    "OGKB",
-    "OGK Blur Ultimate",
-    2, 1, 1, 0,
-    FF_EFFECT,
-    "Background Blur Ultimate Auto-Aspect",
-    "Edicao Ultimate Auto-Aspect"
-);
+class FFGLSlideshow : public ffgl::Plugin {
+private:
+    std::vector<GLuint> textureIDs; // IDs das texturas na memória de vídeo (VRAM)
+    int previewIndex = 0;           // Índice da foto que você está visualizando
+    int liveIndex = 0;              // Índice da foto que está no telão (Ao Vivo)
+    
+    // Caminho da pasta no Windows onde você jogará as fotos
+    std::string folderPath = "C:/ResolumeSlideshow/"; 
 
-static const char vertexShaderCode[] = R"(#version 410 core
-layout( location = 0 ) in vec4 vPosition;
-layout( location = 1 ) in vec2 vUV;
-out vec2 fragUV;
-void main() {
-    gl_Position = vPosition;
-    fragUV = vUV;
-}
-)";
+    // Variáveis para detectar o clique dos botões (Events)
+    float paramNext = 0.0f;
+    float paramPrev = 0.0f;
+    float paramTake = 0.0f;
 
-static const char fragmentShaderCode[] = R"(#version 410 core
-uniform sampler2D inputTexture;
-uniform vec2 resolution;
-uniform float sF, pX, pY, cX, cY, rC, bW;
-uniform vec4 bC;
-uniform float bAm, bGl, sS, zB, rB, bA, bB, bS, bV;
+    void LoadImagesFromFolder() {
+        // Limpa texturas antigas da GPU se a pasta for atualizada
+        for (auto tex : textureIDs) glDeleteTextures(1, &tex);
+        textureIDs.clear();
 
-in vec2 fragUV;
-out vec4 outColor;
+        if (!fs::exists(folderPath)) return;
 
-float roundedBoxSDF(vec2 centerPos, vec2 size, float radius) {
-    vec2 q = abs(centerPos) - size + vec2(radius, radius);
-    return length(max(q, vec2(0.0, 0.0))) - radius;
-}
-
-vec2 clampUV(vec2 coord, float minX, float minY, float maxX, float maxY) {
-    return vec2(clamp(coord.x, minX, maxX), clamp(coord.y, minY, maxY));
-}
-
-vec3 adjustSaturation(vec3 color, float sat) {
-    float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    return mix(vec3(luma, luma, luma), color, sat);
-}
-
-void main() {
-    float screenAspect = resolution.x / max(resolution.y, 1.0);
-    float minX = cX, minY = cY, maxX = 1.0 - cX, maxY = 1.0 - cY;
-    float actW = max(maxX - minX, 0.01);
-    float actH = max(maxY - minY, 0.01);
-
-    vec2 imgSize = vec2(textureSize(inputTexture, 0));
-    float rawImgAspect = max(imgSize.x, 1.0) / max(imgSize.y, 1.0);
-    float contentAspect = rawImgAspect * (actW / actH);
-
-    float safeMinX = minX + 0.002, safeMinY = minY + 0.002;
-    float safeMaxX = maxX - 0.002, safeMaxY = maxY - 0.002;
-
-    vec2 bgSpace = vec2((fragUV.x - 0.5) * screenAspect, fragUV.y - 0.5);
-    float cosR = cos(rB), sinR = sin(rB);
-    vec2 rotBg = vec2(bgSpace.x * cosR - bgSpace.y * sinR, bgSpace.x * sinR + bgSpace.y * cosR);
-
-    vec2 fillScale = vec2(screenAspect, screenAspect / contentAspect);
-    if (contentAspect > screenAspect) {
-        fillScale = vec2(contentAspect, 1.0);
-    }
-
-    vec2 bgNorm = (rotBg / (fillScale * zB)) + vec2(0.5, 0.5);
-    vec2 bgUV = vec2(minX + bgNorm.x * actW, minY + bgNorm.y * actH);
-
-    vec4 bgColor = texture(inputTexture, clampUV(bgUV, safeMinX, safeMinY, safeMaxX, safeMaxY));
-    float totalWeight = 1.0;
-
-    if (bA > 0.1) {
-        vec2 blurRadius = vec2((bA / max(resolution.x, 1.0)) * actW, (bA / max(resolution.y, 1.0)) * actH);
-        const float goldenAngle = 2.39996323;
-        const int samples = 24;
-        for (int i = 1; i <= samples; i++) {
-            float fi = float(i);
-            float rFrac = sqrt(fi / float(samples));
-            float theta = fi * goldenAngle;
-            vec2 offset = vec2(cos(theta), sin(theta)) * blurRadius * rFrac;
-            float weight = 1.0 - (rFrac * 0.5);
-            bgColor += texture(inputTexture, clampUV(bgUV + offset, safeMinX, safeMinY, safeMaxX, safeMaxY)) * weight;
-            totalWeight += weight;
+        // Varre a pasta procurando arquivos de imagem soltos
+        for (const auto& entry : fs::directory_iterator(folderPath)) {
+            std::string ext = entry.path().extension().string();
+            if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".JPG" || ext == ".PNG") {
+                
+                int width, height, channels;
+                unsigned char* data = stbi_load(entry.path().string().c_str(), &width, &height, &channels, 4); // Força RGBA
+                
+                if (data) {
+                    GLuint texID;
+                    glGenTextures(1, &texID);
+                    glBindTexture(GL_TEXTURE_2D, texID);
+                    
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    
+                    // Envia os pixels puros da foto direto para a VRAM da placa de vídeo
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+                    
+                    textureIDs.push_back(texID);
+                    stbi_image_free(data);
+                }
+            }
         }
-        bgColor /= totalWeight;
     }
 
-    vec3 finalBg = adjustSaturation(bgColor.rgb, bS) * bB;
-    float distCenter = length(fragUV - vec2(0.5, 0.5)) * 1.4142;
-    finalBg *= 1.0 - smoothstep(0.4, 1.15, distCenter) * bV;
-
-    vec2 fgBox = vec2(contentAspect, 1.0);
-    if (contentAspect > screenAspect) {
-        fgBox = vec2(screenAspect, screenAspect / contentAspect);
-    }
-    fgBox *= sF;
-
-    vec2 p = vec2((fragUV.x - pX) * screenAspect, fragUV.y - pY);
-    vec2 halfSize = fgBox * 0.5;
-    float r = min(rC * min(fgBox.x, fgBox.y), min(halfSize.x, halfSize.y));
-    float dist = roundedBoxSDF(p, halfSize, r);
-
-    vec2 fgNorm = (p / fgBox) + vec2(0.5, 0.5);
-    vec2 fgUV = vec2(minX + fgNorm.x * actW, minY + fgNorm.y * actH);
-
-    vec3 ambientSample = adjustSaturation(bgColor.rgb, 1.5) * 1.35;
-    vec3 activeBorderColor = mix(bC.rgb, ambientSample, bAm);
-
-    float shadowDist = roundedBoxSDF(p - vec2(0.0, -0.015), halfSize + vec2(bW, bW), r + bW);
-    float shadowAlpha = (1.0 - smoothstep(-0.01, 0.08, shadowDist)) * sS;
-    vec3 composed = mix(finalBg, vec3(0.0, 0.0, 0.0), shadowAlpha);
-
-    if (bGl > 0.001) {
-        float glowDist = max(dist - bW, 0.0);
-        composed += activeBorderColor * (exp(-glowDist * 28.0) * bGl);
-    }
-    if (bW > 0.0001) {
-        float outerMask = 1.0 - smoothstep(-0.003, 0.003, dist - bW);
-        composed = mix(composed, activeBorderColor, outerMask * bC.a);
-    }
-
-    float innerMask = 1.0 - smoothstep(-0.0015, 0.0015, dist);
-    vec4 fgColor = texture(inputTexture, clampUV(fgUV, safeMinX, safeMinY, safeMaxX, safeMaxY));
-    composed = mix(composed, fgColor.rgb, innerMask * fgColor.a);
-
-    outColor = vec4(composed, 1.0);
-}
-)";
-
-class OGKBlur : public CFFGLPlugin {
 public:
-    OGKBlur() {
-        SetMinInputs(1);
-        SetMaxInputs(1);
-        SetParamInfof(PT_SF,   "1. Tamanho Video",    FF_TYPE_STANDARD);
-        SetParamInfof(PT_PX,   "2. Posicao X",        FF_TYPE_XPOS);
-        SetParamInfof(PT_PY,   "3. Posicao Y",        FF_TYPE_YPOS);
-        SetParamInfof(PT_CX,   "4. Crop Laterais",    FF_TYPE_STANDARD);
-        SetParamInfof(PT_CY,   "5. Crop Topo/Base",   FF_TYPE_STANDARD);
-        SetParamInfof(PT_RC,   "6. Cantos Redondos",  FF_TYPE_STANDARD);
-        SetParamInfof(PT_BW,   "7. Espessura Borda",  FF_TYPE_STANDARD);
-        SetParamInfof(PT_BC_R, "8. Borda Vermelho",   FF_TYPE_RED);
-        SetParamInfof(PT_BC_G, "8. Borda Verde",      FF_TYPE_GREEN);
-        SetParamInfof(PT_BC_B, "8. Borda Azul",       FF_TYPE_BLUE);
-        SetParamInfof(PT_BC_A, "8. Borda Opacidade",  FF_TYPE_ALPHA);
-        SetParamInfof(PT_BAM,  "9. Borda Ambient",    FF_TYPE_STANDARD);
-        SetParamInfof(PT_BGL,  "10. Brilho Neon",     FF_TYPE_STANDARD);
-        SetParamInfof(PT_SS,   "11. Sombra",          FF_TYPE_STANDARD);
-        SetParamInfof(PT_ZB,   "12. Zoom Fundo",      FF_TYPE_STANDARD);
-        SetParamInfof(PT_RB,   "13. Rotacao Fundo",   FF_TYPE_STANDARD);
-        SetParamInfof(PT_BA,   "14. Intensidade Blur",FF_TYPE_STANDARD);
-        SetParamInfof(PT_BB,   "15. Brilho Fundo",    FF_TYPE_STANDARD);
-        SetParamInfof(PT_BS,   "16. Saturacao Fundo", FF_TYPE_STANDARD);
-        SetParamInfof(PT_BV,   "17. Vinheta",         FF_TYPE_STANDARD);
-
-        values[PT_SF] = 0.65f; values[PT_PX] = 0.50f; values[PT_PY] = 0.50f;
-        values[PT_CX] = 0.00f; values[PT_CY] = 0.00f; values[PT_RC] = 0.14f;
-        values[PT_BW] = 0.12f; values[PT_BC_R] = 1.0f; values[PT_BC_G] = 1.0f;
-        values[PT_BC_B] = 1.0f; values[PT_BC_A] = 1.0f; values[PT_BAM] = 0.00f;
-        values[PT_BGL] = 0.20f; values[PT_SS] = 0.55f; values[PT_ZB] = 0.10f;
-        values[PT_RB] = 0.50f; values[PT_BA] = 0.60f; values[PT_BB] = 0.50f;
-        values[PT_BS] = 0.50f; values[PT_BV] = 0.30f;
+    FFGLSlideshow() {
+        // Define que o plugin é um GERADOR (Source nativa do Resolume)
+        SetMinInputs(0);
+        SetMaxInputs(0);
+        
+        // Cria os 3 botões na interface do Resolume Arena
+        SetParamInfo(0, "Next Photo", FF_TYPE_EVENT, 0.0f);
+        SetParamInfo(1, "Prev Photo", FF_TYPE_EVENT, 0.0f);
+        SetParamInfo(2, "TAKE (Live)", FF_TYPE_EVENT, 0.0f);
     }
 
-    FFResult InitGL(const FFGLViewportStruct* vp) override {
-        if (!shader.Compile(vertexShaderCode, fragmentShaderCode)) { DeInitGL(); return FF_FAIL; }
-        if (!quad.Initialise()) { DeInitGL(); return FF_FAIL; }
-        return CFFGLPlugin::InitGL(vp);
-    }
-
-    FFResult ProcessOpenGL(ProcessOpenGLStruct* pGL) override {
-        if (pGL->numInputTextures < 1 || pGL->inputTextures == nullptr) return FF_FAIL;
-        FFGLTextureStruct* inputTex = *pGL->inputTextures;
-        if (inputTex == nullptr) return FF_FAIL;
-        ffglex::ScopedShaderBinding shaderBinding(shader.GetGLID());
-        ffglex::ScopedSamplerActivation activateSampler(0);
-        ffglex::Scoped2DTextureBinding textureBinding(inputTex->Handle);
-        shader.Set("inputTexture", 0);
-        shader.Set("resolution", (float)currentViewport.width, (float)currentViewport.height);
-        shader.Set("sF", 0.1f + values[PT_SF] * 1.2f);
-        shader.Set("pX", values[PT_PX]);
-        shader.Set("pY", values[PT_PY]);
-        shader.Set("cX", values[PT_CX] * 0.45f);
-        shader.Set("cY", values[PT_CY] * 0.45f);
-        shader.Set("rC", values[PT_RC] * 0.25f);
-        shader.Set("bW", values[PT_BW] * 0.05f);
-        shader.Set("bC", values[PT_BC_R], values[PT_BC_G], values[PT_BC_B], values[PT_BC_A]);
-        shader.Set("bAm", values[PT_BAM]);
-        shader.Set("bGl", values[PT_BGL]);
-        shader.Set("sS", values[PT_SS]);
-        shader.Set("zB", 1.0f + values[PT_ZB] * 4.0f);
-        shader.Set("rB", (values[PT_RB] - 0.5f) * 6.283185f);
-        shader.Set("bA", values[PT_BA] * 90.0f);
-        shader.Set("bB", values[PT_BB] * 1.5f);
-        shader.Set("bS", values[PT_BS] * 2.0f);
-        shader.Set("bV", values[PT_BV]);
-        quad.Draw();
+    FFResult InitGL() override {
+        // Carrega todas as fotos da pasta assim que o Resolume inicia
+        LoadImagesFromFolder();
         return FF_SUCCESS;
     }
 
-    FFResult SetFloatParameter(unsigned int dwIndex, float value) override {
-        if (dwIndex < PT_COUNT) { values[dwIndex] = value; return FF_SUCCESS; }
-        return FF_FAIL;
-    }
+    FFResult ProcessOpenGL() override {
+        if (textureIDs.empty()) return FF_SUCCESS;
 
-    float GetFloatParameter(unsigned int dwIndex) override {
-        return (dwIndex < PT_COUNT) ? values[dwIndex] : 0.0f;
-    }
+        int numPhotos = static_cast<int>(textureIDs.size());
 
-    FFResult DeInitGL() override {
-        shader.FreeGLResources();
-        quad.Release();
-        return CFFGLPlugin::DeInitGL();
-    }
+        // Lógica dos botões na interface do Arena
+        if (GetParamValue(0) > 0.5f && paramNext <= 0.5f) { // Detecta clique no Next
+            previewIndex = (previewIndex + 1) % numPhotos;
+        }
+        if (GetParamValue(1) > 0.5f && paramPrev <= 0.5f) { // Detecta clique no Prev
+            previewIndex = (previewIndex - 1 + numPhotos) % numPhotos;
+        }
+        if (GetParamValue(2) > 0.5f && paramTake <= 0.5f) { // Detecta clique no TAKE
+            liveIndex = previewIndex; // Envia a foto do Preview para o Ao Vivo
+        }
 
-private:
-    ffglex::FFGLShader shader;
-    ffglex::FFGLScreenQuad quad;
-    float values[PT_COUNT];
+        // Atualiza o estado dos botões para o próximo frame
+        paramNext = GetParamValue(0);
+        paramPrev = GetParamValue(1);
+        paramTake = GetParamValue(2);
+
+        // Renderiza no Output do Resolume apenas a foto que recebeu o "TAKE"
+        glBindTexture(GL_TEXTURE_2D, textureIDs[liveIndex]);
+        
+        // Desenha a imagem esticando perfeitamente na proporção da tela
+        glBegin(GL_QUADS);
+            glTexCoord2f(0.0f, 0.0f); glVertex2f(-1.0f, -1.0f);
+            glTexCoord2f(1.0f, 0.0f); glVertex2f(1.0f, -1.0f);
+            glTexCoord2f(1.0f, 1.0f); glVertex2f(1.0f, 1.0f);
+            glTexCoord2f(0.0f, 1.0f); glVertex2f(-1.0f, 1.0f);
+        glEnd();
+
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return FF_SUCCESS;
+    }
 };
+
+// Registra o plugin no ecossistema FreeFrameGL do Resolume
+// "SLID" é a ID de 4 letras única do seu plugin. Não use IDs iguais às de outros plugins.
+GUID_CMP(FFGLSlideshow, "SLID", "Manual Slideshow");
