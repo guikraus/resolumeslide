@@ -51,7 +51,6 @@ void main()
 }
 )";
 
-// Abre a janela nativa do Windows para selecionar uma pasta
 static std::string SelectFolderDialog()
 {
     std::string result;
@@ -341,3 +340,5 @@ public:
 
     char* GetTextParameter( unsigned int dwIndex ) override
     {
+        if( dwIndex == PARAM_FOLDER )
+        {
