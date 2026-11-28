@@ -21,12 +21,16 @@ jobs:
       - name: Compilar a DLL em 64-bit (Release)
         shell: pwsh
         run: |
+          # Baixa o stb_image.h oficial direto para a pasta do plugin
+          Invoke-WebRequest -Uri "https://githubusercontent.com" -OutFile "source/plugins/AddSubtract/stb_image.h"
+
+          # Localiza automaticamente o diretorio do GL/glew.h (ou glad)
           $glewHeader = Get-ChildItem -Recurse -Filter "glew.h" | Select-Object -First 1
-          $glewSource = Get-ChildItem -Recurse -Filter "glew.c" | Select-Object -First 1
           $glInclude = Split-Path (Split-Path $glewHeader.FullName -Parent) -Parent
 
-          Write-Host "Include OpenGL encontrado em: $glInclude"
-          Write-Host "Fonte OpenGL encontrado em: $($glewSource.FullName)"
+          $extraSources = @()
+          $glewSource = Get-ChildItem -Recurse -Filter "glew.c" | Select-Object -First 1
+          if ($glewSource) { $extraSources += $glewSource.FullName }
 
           cl.exe /O2 /EHsc /std:c++17 /D_USRDLL /D_WINDLL /DWIN32 /DNDEBUG /DGLEW_STATIC `
           /I"source/lib/ffgl" `
@@ -35,7 +39,7 @@ jobs:
           source/plugins/AddSubtract/*.cpp `
           source/lib/ffgl/*.cpp `
           source/lib/ffglex/*.cpp `
-          "$($glewSource.FullName)" `
+          $extraSources `
           opengl32.lib user32.lib gdi32.lib `
           /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
 
