@@ -24,12 +24,15 @@
 namespace fs = std::filesystem;
 
 enum ParamID : FFUInt32 {
-    PARAM_BROWSE = 0,
-    PARAM_NEXT   = 1,
-    PARAM_PREV   = 2,
-    PARAM_TAKE   = 3,
-    PARAM_RELOAD = 4,
-    PARAM_FOLDER = 5
+    PARAM_BROWSE   = 0,
+    PARAM_NEXT     = 1,
+    PARAM_PREV     = 2,
+    PARAM_TAKE     = 3,
+    PARAM_RELOAD   = 4,
+    PARAM_PREVIEW_NUM = 5,
+    PARAM_LIVE_NUM    = 6,
+    PARAM_TOTAL_NUM   = 7,
+    PARAM_FOLDER   = 8
 };
 
 static const char vertexShaderCode[] = R"(#version 410 core
@@ -62,7 +65,7 @@ static std::string SelectFolderDialogThreadSafe() {
                     int sizeNeeded = WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, nullptr, 0, nullptr, nullptr );
                     if( sizeNeeded > 0 ) {
                         result.resize( sizeNeeded - 1 );
-                        WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, &result[0], sizeNeeded, nullptr, nullptr );
+                        WideCharToMultiByte( CP_UTF8, 0, pszPath, -1, &result, sizeNeeded, nullptr, nullptr );
                     }
                     CoTaskMemFree( pszPath );
                 }
@@ -103,7 +106,13 @@ private:
     std::mutex pathMutex;
     std::atomic<bool> needsReload{ true };
     std::atomic<bool> dialogOpen{ false };
-    float paramBrowse = 0.0f, paramNext = 0.0f, paramPrev = 0.0f, paramTake = 0.0f, paramReload = 0.0f;
+
+    float rawBrowse = 0.0f, rawNext = 0.0f, rawPrev = 0.0f, rawTake = 0.0f, rawReload = 0.0f;
+    std::atomic<int> pendingNext{ 0 };
+    std::atomic<int> pendingPrev{ 0 };
+    std::atomic<bool> pendingTake{ false };
+    std::atomic<bool> pendingBrowse{ false };
+
     ffglex::FFGLShader shader;
     ffglex::FFGLScreenQuad quad;
 
@@ -158,12 +167,15 @@ public:
     FFGLSlideshow() {
         SetMinInputs( 0 );
         SetMaxInputs( 0 );
-        SetParamInfo( PARAM_BROWSE, "Select Folder", FF_TYPE_EVENT, 0.0f );
-        SetParamInfo( PARAM_NEXT,   "Next Photo",    FF_TYPE_EVENT, 0.0f );
-        SetParamInfo( PARAM_PREV,   "Prev Photo",    FF_TYPE_EVENT, 0.0f );
-        SetParamInfo( PARAM_TAKE,   "TAKE (Live)",   FF_TYPE_EVENT, 0.0f );
-        SetParamInfo( PARAM_RELOAD, "Reload Folder", FF_TYPE_EVENT, 0.0f );
-        SetParamInfo( PARAM_FOLDER, "Folder Path",   FF_TYPE_TEXT,  folderPath.c_str() );
+        SetParamInfo( PARAM_BROWSE,      "Select Folder", FF_TYPE_EVENT,    0.0f );
+        SetParamInfo( PARAM_NEXT,        "Next Photo",    FF_TYPE_EVENT,    0.0f );
+        SetParamInfo( PARAM_PREV,        "Prev Photo",    FF_TYPE_EVENT,    0.0f );
+        SetParamInfo( PARAM_TAKE,        "TAKE (Live)",   FF_TYPE_EVENT,    0.0f );
+        SetParamInfo( PARAM_RELOAD,      "Reload Folder", FF_TYPE_EVENT,    0.0f );
+        SetParamInfo( PARAM_PREVIEW_NUM, "Preview Slide", FF_TYPE_STANDARD, 0.0f );
+        SetParamInfo( PARAM_LIVE_NUM,    "Live Slide",    FF_TYPE_STANDARD, 0.0f );
+        SetParamInfo( PARAM_TOTAL_NUM,   "Total Slides",  FF_TYPE_STANDARD, 0.0f );
+        SetParamInfo( PARAM_FOLDER,      "Folder Path",   FF_TYPE_TEXT,     folderPath.c_str() );
     }
 
     ~FFGLSlideshow() override {}
@@ -183,8 +195,7 @@ public:
     }
 
     FFResult ProcessOpenGL( ProcessOpenGLStruct* pGL ) override {
-        if( paramBrowse > 0.5f ) {
-            paramBrowse = 0.0f;
+        if( pendingBrowse.exchange( false ) ) {
             if( !dialogOpen.exchange( true ) ) {
                 std::thread( [this]() {
                     std::string chosen = SelectFolderDialogThreadSafe();
@@ -197,16 +208,17 @@ public:
                 } ).detach();
             }
         }
-        if( needsReload.exchange( false ) || paramReload > 0.5f ) {
-            paramReload = 0.0f;
+        if( needsReload.exchange( false ) ) {
             LoadImagesFromFolder();
         }
         if( textureIDs.empty() ) return FF_SUCCESS;
 
         int numPhotos = static_cast<int>( textureIDs.size() );
-        if( paramNext > 0.5f ) { previewIndex = ( previewIndex + 1 ) % numPhotos; paramNext = 0.0f; }
-        if( paramPrev > 0.5f ) { previewIndex = ( previewIndex - 1 + numPhotos ) % numPhotos; paramPrev = 0.0f; }
-        if( paramTake > 0.5f ) { liveIndex = previewIndex; paramTake = 0.0f; }
+        int nSteps = pendingNext.exchange( 0 );
+        int pSteps = pendingPrev.exchange( 0 );
+        if( nSteps > 0 ) previewIndex = ( previewIndex + nSteps ) % numPhotos;
+        if( pSteps > 0 ) previewIndex = ( previewIndex - ( pSteps % numPhotos ) + numPhotos ) % numPhotos;
+        if( pendingTake.exchange( false ) ) liveIndex = previewIndex;
         if( liveIndex >= numPhotos ) liveIndex = 0;
 
         ffglex::ScopedShaderBinding shaderBinding( shader.GetGLID() );
@@ -238,22 +250,42 @@ public:
 
     FFResult SetFloatParameter( unsigned int dwIndex, float value ) override {
         switch( dwIndex ) {
-            case PARAM_BROWSE: paramBrowse = value; return FF_SUCCESS;
-            case PARAM_NEXT:   paramNext = value;   return FF_SUCCESS;
-            case PARAM_PREV:   paramPrev = value;   return FF_SUCCESS;
-            case PARAM_TAKE:   paramTake = value;   return FF_SUCCESS;
-            case PARAM_RELOAD: paramReload = value; return FF_SUCCESS;
-            default: return FF_FAIL;
+            case PARAM_BROWSE:
+                if( value > 0.5f && rawBrowse <= 0.5f ) pendingBrowse = true;
+                rawBrowse = value;
+                return FF_SUCCESS;
+            case PARAM_NEXT:
+                if( value > 0.5f && rawNext <= 0.5f ) pendingNext++;
+                rawNext = value;
+                return FF_SUCCESS;
+            case PARAM_PREV:
+                if( value > 0.5f && rawPrev <= 0.5f ) pendingPrev++;
+                rawPrev = value;
+                return FF_SUCCESS;
+            case PARAM_TAKE:
+                if( value > 0.5f && rawTake <= 0.5f ) pendingTake = true;
+                rawTake = value;
+                return FF_SUCCESS;
+            case PARAM_RELOAD:
+                if( value > 0.5f && rawReload <= 0.5f ) needsReload = true;
+                rawReload = value;
+                return FF_SUCCESS;
+            default:
+                return FF_SUCCESS;
         }
     }
 
     float GetFloatParameter( unsigned int dwIndex ) override {
+        int total = static_cast<int>( textureIDs.size() );
         switch( dwIndex ) {
-            case PARAM_BROWSE: return paramBrowse;
-            case PARAM_NEXT:   return paramNext;
-            case PARAM_PREV:   return paramPrev;
-            case PARAM_TAKE:   return paramTake;
-            case PARAM_RELOAD: return paramReload;
+            case PARAM_BROWSE:      return rawBrowse;
+            case PARAM_NEXT:        return rawNext;
+            case PARAM_PREV:        return rawPrev;
+            case PARAM_TAKE:        return rawTake;
+            case PARAM_RELOAD:      return rawReload;
+            case PARAM_PREVIEW_NUM: return ( total > 0 ) ? static_cast<float>( previewIndex + 1 ) / 100.0f : 0.0f;
+            case PARAM_LIVE_NUM:    return ( total > 0 ) ? static_cast<float>( liveIndex + 1 ) / 100.0f : 0.0f;
+            case PARAM_TOTAL_NUM:   return static_cast<float>( total ) / 100.0f;
             default: return 0.0f;
         }
     }
