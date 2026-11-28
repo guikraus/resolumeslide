@@ -21,10 +21,6 @@ jobs:
       - name: Compilar a DLL em 64-bit (Release)
         shell: pwsh
         run: |
-          # Baixa o stb_image.h oficial direto para a pasta do plugin
-          Invoke-WebRequest -Uri "https://githubusercontent.com" -OutFile "source/plugins/AddSubtract/stb_image.h"
-
-          # Localiza automaticamente o diretorio do GL/glew.h (ou glad)
           $glewHeader = Get-ChildItem -Recurse -Filter "glew.h" | Select-Object -First 1
           $glInclude = Split-Path (Split-Path $glewHeader.FullName -Parent) -Parent
 
@@ -40,7 +36,7 @@ jobs:
           source/lib/ffgl/*.cpp `
           source/lib/ffglex/*.cpp `
           $extraSources `
-          opengl32.lib user32.lib gdi32.lib `
+          opengl32.lib user32.lib gdi32.lib ole32.lib windowscodecs.lib `
           /link /DLL /OUT:FFGLSlideshow.dll /MACHINE:X64
 
       - name: Disponibilizar o download da sua .DLL pronta
