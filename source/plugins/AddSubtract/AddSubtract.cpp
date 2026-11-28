@@ -4,6 +4,9 @@
 #include <vector>
 #include <filesystem>
 
+// Configurações obrigatórias para o Resolume carregar o arquivo como uma DLL estável
+#include <FFGLSDK.h>
+
 // Biblioteca leve para carregar qualquer JPG ou PNG na GPU
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -113,5 +116,4 @@ public:
 };
 
 // Registra o plugin no ecossistema FreeFrameGL do Resolume
-// "SLID" é a ID de 4 letras única do seu plugin. Não use IDs iguais às de outros plugins.
 GUID_CMP(FFGLSlideshow, "SLID", "Manual Slideshow");
